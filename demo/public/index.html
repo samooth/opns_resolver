@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OPNS Resolver Demo</title>
+  <style>
+    :root { color-scheme: light; --bg:#f6f7fb; --card:#fff; --ink:#17213a; --muted:#66708a; --line:#e2e6f0; --accent:#5b4bdb; --accent2:#0b8f7a; --danger:#c2374b; }
+    * { box-sizing: border-box; }
+    body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+    header { padding:28px 20px 18px; text-align:center; }
+    h1 { margin:0 0 6px; font-size:26px; }
+    header p { margin:0; color:var(--muted); }
+    .badge { display:inline-block; margin-top:10px; padding:3px 10px; border-radius:99px; background:#e8e6ff; color:var(--accent); font-size:12px; font-weight:600; }
+    main { max-width:920px; margin:0 auto; padding:10px 16px 40px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:16px; box-shadow:0 4px 18px rgba(23,33,58,.05); }
+    label { display:block; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin-bottom:6px; }
+    .row { display:flex; flex-wrap:wrap; gap:10px; }
+    input { flex:1 1 260px; padding:11px 13px; border:1px solid var(--line); border-radius:9px; font:inherit; outline:none; }
+    input:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(91,75,219,.12); }
+    button { padding:11px 14px; border:0; border-radius:9px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+    button.alt { background:var(--accent2); }
+    button.ghost { background:#eef0f7; color:var(--ink); }
+    button:disabled { opacity:.6; cursor:wait; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; margin-top:14px; }
+    .field { background:#f8f9fd; border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; }
+    .field span { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+    .field strong { display:block; font-size:13px; word-break:break-all; margin-top:3px; }
+    .field.miner strong { color:var(--accent); }
+    .field.owner strong { color:var(--accent2); }
+    pre { background:#111827; color:#d7e1f5; padding:14px; border-radius:10px; overflow:auto; font-size:12px; max-height:320px; margin:14px 0 0; }
+    .error { color:var(--danger); background:#fdecef; border:1px solid #f6c9d0; border-radius:9px; padding:10px 12px; margin-top:12px; }
+    .hidden { display:none; }
+    footer { text-align:center; color:var(--muted); font-size:12px; padding:0 16px 30px; }
+    a { color:var(--accent); }
+    h2 { font-size:16px; margin:0 0 12px; }
+    code { background:#eef0f7; padding:1px 5px; border-radius:4px; font-size:12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>OPNS Resolver Demo</h1>
+    <p>Resolve a Proof-of-Work domain on Bitcoin SV: who mined it, who owns it now, and a signed response you can verify.</p>
+    <span class="badge" id="health">checking server…</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <label for="domain">OPNS domain</label>
+      <div class="row">
+        <input id="domain" value="bsvdirect" placeholder="e.g. bsvdirect" autocomplete="off">
+        <button id="btn-onesat">Resolve (1Sat)</button>
+        <button id="btn-signed" class="alt">Signed (1Sat)</button>
+        <button id="btn-signed-old" class="ghost">Signed (ordexplorer)</button>
+        <button id="btn-raw" class="ghost">Raw JSON</button>
+      </div>
+      <div id="error" class="error hidden"></div>
+      <div id="fields" class="grid"></div>
+      <pre id="output">Results will appear here.</pre>
+    </section>
+
+    <section class="card">
+      <h2>What this demonstrates</h2>
+      <p style="margin:0;color:var(--muted)">
+        <code>/api/onesat/raw/:domain</code> resolves the origin outpoint from the 1Sat Stack API and follows every spend of the domain satoshi.
+        <strong>Miner</strong> is the genesis lock address, <strong>owner</strong> is the current holder.
+        The signed endpoints wrap the result in an ECDSA signature over the SHA-256 of the JSON response, using the server key from <code>.env</code>.
+        Verify a signed response from the command line with <code>npm run demo:client</code>.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <a href="https://api.1sat.app/1sat/docs#tag/opns" target="_blank" rel="noopener">1Sat OPNS API docs</a> ·
+    <a href="https://op0-2.gitbook.io/op-standard/protocols/op_ns" target="_blank" rel="noopener">OP-NS protocol</a>
+  </footer>
+
+  <script>
+    const $ = (selector) => document.querySelector(selector)
+    const domainInput = $('#domain')
+    const output = $('#output')
+    const fields = $('#fields')
+    const errorBox = $('#error')
+    const buttons = [...document.querySelectorAll('button')]
+
+    const setBusy = (busy) => buttons.forEach((b) => { b.disabled = busy })
+
+    const showError = (message) => {
+      errorBox.textContent = message
+      errorBox.classList.remove('hidden')
+    }
+
+    const clear = () => {
+      errorBox.classList.add('hidden')
+      fields.innerHTML = ''
+      output.textContent = 'Loading…'
+    }
+
+    const request = async (path) => {
+      const response = await fetch(path)
+      const text = await response.text()
+      let data
+      try { data = JSON.parse(text) } catch { data = text }
+      if (!response.ok) throw new Error((data && data.error) || data.message || `HTTP ${response.status}`)
+      return data
+    }
+
+    const field = (label, value, className = '') => {
+      if (value === undefined || value === null) return ''
+      return `<div class="field ${className}"><span>${label}</span><strong>${escapeHtml(value)}</strong></div>`
+    }
+
+    const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c])
+
+    const renderFields = (data) => {
+      const d = data.opnsData || data
+      fields.innerHTML = [
+        field('Domain', d.domain),
+        d.miner ? field('Miner (genesis lock)', d.miner, 'miner') : '',
+        field(d.hops === undefined ? 'Owner' : 'Owner (current)', d.owner, 'owner'),
+        field('Hops', d.hops),
+        field('Origin outpoint', d.outpoint || d.outpoint1sat),
+        field('Current outpoint', d.currentOutpoint || d.currentOutpoint1sat),
+        field('Public key', data.pubKey),
+        field('Signature', data.signature),
+        field('Endian', data.endian)
+      ].join('')
+    }
+
+    const run = async (path) => {
+      clear()
+      setBusy(true)
+      try {
+        const data = await request(path)
+        renderFields(data)
+        output.textContent = JSON.stringify(data, null, 2)
+      } catch (error) {
+        output.textContent = ''
+        showError(error.message)
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const domain = () => encodeURIComponent(domainInput.value.trim())
+    $('#btn-onesat').onclick = () => run(`/api/onesat/raw/${domain()}`)
+    $('#btn-signed').onclick = () => run(`/api/onesat/resolve/${domain()}`)
+    $('#btn-signed-old').onclick = () => run(`/api/resolve/${domain()}`)
+    $('#btn-raw').onclick = () => run(`/api/resolve/${domain()}/raw`)
+    domainInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') $('#btn-onesat').click() })
+
+    request('/api/health').then((health) => {
+      $('#health').textContent = health.signedEndpointsReady
+        ? `v${health.version} · signed endpoints ready`
+        : `v${health.version} · set resolv_private in .env for signed endpoints`
+    }).catch((error) => showError(error.message))
+  </script>
+</body>
+</html>
